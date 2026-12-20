@@ -22,4 +22,10 @@ if(SHMBUS_BUILD_TESTS)
     target_compile_options(test_shm_region PRIVATE -Wall -Wextra -Wpedantic)
 
     add_test(NAME shm_region COMMAND test_shm_region)
+
+    add_executable(test_shm_region2 tests/test_shm_region2.cpp)
+    target_link_libraries(test_shm_region2 PRIVATE shmbus::shmbus)
+    target_compile_options(test_shm_region2 PRIVATE -Wall -Wextra -Wpedantic)
+
+    add_test(NAME shm_region2 COMMAND test_shm_region2)
 endif()
