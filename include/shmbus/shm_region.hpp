@@ -1,0 +1,120 @@
+#pragma once
+#include <sys/mman.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <string>
+#include <cerrno>
+#include <utility>
+#include <system_error>
+#include <cstddef>
+#include <unistd.h>
+namespace shmbus{
+class ShmRegion{
+private:
+    void* addr_;
+    std::size_t size_;
+    std::string name_;
+    bool owner_;
+    ShmRegion(void* addr, std::size_t size, std::string name, bool owner):
+        addr_{addr}, size_{size}, name_{name}, owner_{owner}
+    {}
+
+public:
+    static void errExit(const std::string& err, const int errno_ = errno){
+        throw std::system_error(errno_, std::generic_category(), err);
+    }
+
+    static ShmRegion create(const std::string& name, std::size_t size){
+        int fd = shm_open(name.c_str(), O_CREAT | O_EXCL | O_RDWR, 0666);
+        if(fd == -1){
+            errExit("shm_open failed");
+        }
+        if(ftruncate(fd, size)==-1){
+            int saved_errno = errno;
+            if(close(fd) == -1){
+                //errExit("ftruncate failed and close fd failed");
+            }
+            if(shm_unlink(name.c_str()) == -1){
+                errExit("ftruncate failed and shm_unlink failed");
+            }
+            errExit("ftruncate failed", saved_errno);
+        }
+        void* addr = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        if(addr == MAP_FAILED){
+            int saved_errno = errno;
+            if(close(fd) == -1){
+                //errExit("mmap failed and close fd failed");
+            }
+            if(shm_unlink(name.c_str()) == -1){
+                errExit("mmap failed and shm_unlink failed");
+            }
+            errExit("mmap failed", saved_errno);
+        }
+        if(close(fd) == -1){
+            errExit("close fd");
+        }
+        return ShmRegion(addr, size, name, true);
+    }       
+    static ShmRegion open(const std::string& name, std::size_t size){
+        int fd = shm_open(name.c_str(), O_RDWR, 0666);
+        if(fd == -1){
+            errExit("shm_open failed");
+        }
+        void* addr = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        if(addr == MAP_FAILED){
+            int saved_errno = errno;
+            if(close(fd) == -1){
+                //errExit("mmap failed and close fd failed");
+            }
+            errExit("mmap failed", saved_errno);
+        }
+        if(close(fd) == -1){
+            errExit("close fd");
+        }
+        return ShmRegion(addr, size, name, false);
+    }
+    void* data() const noexcept{
+        return addr_;
+    }
+    const std::string& name() const noexcept{
+        return name_;
+    }
+    std::size_t size() const noexcept{
+        return size_;
+    }
+    ~ShmRegion(){
+        if(addr_!=nullptr)
+        {
+            munmap(addr_, size_);
+        }
+
+        if(owner_ && shm_unlink(name_.c_str())==-1){}
+    }
+    ShmRegion(const ShmRegion&)=delete;
+    ShmRegion& operator=(const ShmRegion&)=delete;
+
+
+    ShmRegion(ShmRegion&& shm_reg) noexcept: 
+        addr_{std::exchange(shm_reg.addr_, nullptr)},  
+        size_{std::exchange(shm_reg.size_,0)}, 
+        name_{std::move(shm_reg.name_)},
+        owner_{std::exchange(shm_reg.owner_, false)}
+        {}
+    ShmRegion& operator=(ShmRegion&& shm_reg) noexcept{
+        if(this!=&shm_reg){
+            if(addr_!=nullptr && munmap(addr_, size_)==-1){
+                //errExit("munmap failed in operator=");
+            }   
+            if(owner_ && shm_unlink(name_.c_str())==-1){
+                //errExit("shm_unlink failed in operator=");
+            }
+            name_ = std::move(shm_reg.name_);
+            addr_ = std::exchange(shm_reg.addr_, nullptr);
+            size_ = std::exchange(shm_reg.size_, 0);
+            owner_ = std::exchange(shm_reg.owner_, false);
+        }
+        return *this;
+    }
+
+};
+}
