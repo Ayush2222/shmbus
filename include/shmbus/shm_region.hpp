@@ -15,8 +15,8 @@ private:
     std::size_t size_;
     std::string name_;
     bool owner_;
-    ShmRegion(void* addr, std::size_t size, std::string name, bool owner):
-        addr_{addr}, size_{size}, name_{name}, owner_{owner}
+    ShmRegion(void* addr, std::size_t size, std::string name, bool owner) noexcept:
+        addr_{addr}, size_{size}, name_{std::move(name)}, owner_{owner}
     {}
 
 public:
@@ -59,6 +59,16 @@ public:
         int fd = shm_open(name.c_str(), O_RDWR, 0666);
         if(fd == -1){
             errExit("shm_open failed");
+        }
+        struct stat buf;
+        if(fstat(fd, &buf) == -1){
+            int saved_errno = errno;
+            close(fd);
+            errExit("fstat failed", saved_errno);
+        }
+        if(static_cast<std::size_t>(buf.st_size) < size){
+            close(fd);
+            throw std::runtime_error("Wrong size argument for the corresponding region");
         }
         void* addr = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
         if(addr == MAP_FAILED){
