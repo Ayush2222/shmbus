@@ -29,3 +29,13 @@ if(SHMBUS_BUILD_TESTS)
     add_shmbus_test(test_shm_region2 tests/test_shm_region2.cpp)
     add_shmbus_test(test_spsc       tests/test_spsc.cpp)
 endif()
+
+option(SHMBUS_BUILD_BENCHMARKS "Build latency and throughput benchmarks" ON)
+
+if(SHMBUS_BUILD_BENCHMARKS)
+    find_package(Threads REQUIRED)
+
+    add_executable(bench_spsc benchmarks/bench_spsc.cpp)
+    target_link_libraries(bench_spsc PRIVATE shmbus::shmbus Threads::Threads)
+    target_compile_options(bench_spsc PRIVATE -Wall -Wextra -Wpedantic)
+endif()
