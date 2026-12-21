@@ -16,16 +16,16 @@ option(SHMBUS_BUILD_TESTS "Build unit and integration tests" ON)
 
 if(SHMBUS_BUILD_TESTS)
     enable_testing()
+    find_package(Threads REQUIRED)
 
-    add_executable(test_shm_region tests/test_shm_region.cpp)
-    target_link_libraries(test_shm_region PRIVATE shmbus::shmbus)
-    target_compile_options(test_shm_region PRIVATE -Wall -Wextra -Wpedantic)
+    function(add_shmbus_test target_name source_file)
+        add_executable(${target_name} ${source_file})
+        target_link_libraries(${target_name} PRIVATE shmbus::shmbus Threads::Threads)
+        target_compile_options(${target_name} PRIVATE -Wall -Wextra -Wpedantic)
+        add_test(NAME ${target_name} COMMAND ${target_name})
+    endfunction()
 
-    add_test(NAME shm_region COMMAND test_shm_region)
-
-    add_executable(test_shm_region2 tests/test_shm_region2.cpp)
-    target_link_libraries(test_shm_region2 PRIVATE shmbus::shmbus)
-    target_compile_options(test_shm_region2 PRIVATE -Wall -Wextra -Wpedantic)
-
-    add_test(NAME shm_region2 COMMAND test_shm_region2)
+    add_shmbus_test(test_shm_region tests/test_shm_region.cpp)
+    add_shmbus_test(test_shm_region2 tests/test_shm_region2.cpp)
+    add_shmbus_test(test_spsc       tests/test_spsc.cpp)
 endif()

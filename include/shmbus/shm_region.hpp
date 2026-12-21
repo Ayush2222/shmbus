@@ -73,6 +73,7 @@ public:
         }
         return ShmRegion(addr, size, name, false);
     }
+
     void* data() const noexcept{
         return addr_;
     }
