@@ -30,6 +30,7 @@ if(SHMBUS_BUILD_TESTS)
     add_shmbus_test(test_spsc       tests/test_spsc.cpp)
     add_shmbus_test(test_framing    tests/test_framing.cpp)
     add_shmbus_test(test_tsan_framing tests/test_threads_bytering.cpp)
+    add_shmbus_test(test_stub       tests/test_stub.cpp)
 endif()
 
 option(SHMBUS_BUILD_BENCHMARKS "Build latency and throughput benchmarks" ON)
