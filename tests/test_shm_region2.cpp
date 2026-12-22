@@ -13,7 +13,8 @@ int main() {
     const char* msg = "test shared memory";
 
     int pipefd[2];
-    assert(pipe(pipefd) == 0);
+    bool x = pipe(pipefd);
+    assert(x == 0);//in release mode it failed as assert were deleted and the pipe was never created
 
     std::cout.flush();
     pid_t pid = fork();
@@ -47,7 +48,8 @@ int main() {
         assert(n == 1);
 
         int status = 0;
-        assert(waitpid(pid, &status, 0) == pid);
+        pid_t x = waitpid(pid, &status, 0);
+        assert(x == pid);
         assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
     }
     std::cout << "PASS: test_shm_region\n";
