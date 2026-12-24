@@ -4,6 +4,16 @@
 #include "spmc_layout.hpp"
 #include "framing.hpp"
 #include <bit>
+#include <cstring>
+#include <optional>
+#include <memory>
+#include <span>
+#include <algorithm>
+#include <cassert>
+#include <stdexcept>
+#include <unistd.h>
+#include <utility>
+#include <thread>
 #include <atomic>
 
 namespace shmbus{
@@ -11,18 +21,18 @@ namespace shmbus{
         ShmRegion region_;
         SpmcHeader* header_;
         std::byte* data_;
-        uint64_t capacity;
+        uint64_t capacity_;
         uint64_t mask_;
         uint64_t cached_min_read_pos_;
         uint64_t next_seq_;
         uint64_t pending_write_pos_;
         bool has_reservation_;
         
-        const uint64_t compute_min_read_pos(const uint64_t w)const{
+        uint64_t compute_min_read_pos(const uint64_t w)const{
             uint64_t min_pos = w;
             uint64_t mask = header_->reliable_active_mask.load();//atomic
             while(mask!=0){
-                int bit_intex = std::countr_zero(mask);
+                int bit_index = std::countr_zero(mask);
                 min_pos = std::min(min_pos, header_->consumers[bit_index].read_pos.load());
                 //to_assign a memory_ordering
                 //currently using seq_cst for prototyping
@@ -37,7 +47,7 @@ namespace shmbus{
 
         SpmcProducer(ShmRegion&& region,SpmcHeader* header,std::byte* data,uint64_t capacity)
                 :region_{std::move(region)}, header_{header}, data_{data},
-              capacity_{capacity}, mask_{capacity-1}, cached_read_pos_{0}, next_seq_{0},
+              capacity_{capacity}, mask_{capacity-1}, cached_min_read_pos_{0}, next_seq_{0},
             pending_write_pos_{0}, has_reservation_{false}
             {}  
         public:
@@ -75,26 +85,33 @@ namespace shmbus{
                 wrap = true;
                 total_req = record_size + remaining;
             }
-            std::size_t free_space = capacity_ - (w - cached_min_read_pos_);
+
+            //this underflows unsigned in case that the writer writes>capacity 
+            //std::size_t free_space = capacity_ - (w - cached_min_read_pos_);
+            uint64_t used = (w >= cached_min_read_pos_) ? (w-cached_min_read_pos_) : 0;
+            std::size_t free_space = (used<capacity_) ? (capacity_-used) : 0;
             if(free_space < total_req){
                 cached_min_read_pos_ = compute_min_read_pos(w);//call to func containing atomic
-                free_space = capacity_ - (w-cached_min_read_pos_);
+                //free_space = capacity_ - (w-cached_min_read_pos_);
+                used = (w >= cached_min_read_pos_) ? (w-cached_min_read_pos_) : 0;
+                free_space = (used<capacity_) ? (capacity_-used) : 0;
+                
                 if(free_space < total_req){
                     return std::nullopt;
                 }
             }
-            claim_pos.store(w+total_req);//atomic
+            header_->claim_pos.store(w+total_req);//atomic
             
              if(wrap)[[unlikely]]{
                     const auto hdr = MessageHeader{static_cast<uint32_t>(remaining-FRAME_ALIGNMENT),
                             SHMBUS_PADDING_MSG};
-                    std::memcpy(data_ + offset, &hdr, FRAME_ALIGNMENT);
+                    memcpy(data_ + offset, &hdr, FRAME_ALIGNMENT);
                     w+=remaining;
                     offset = 0;
                 }
 
                 const auto hdr2 = MessageHeader{payload_len, msg_type, 0,next_seq_};
-                std::memcpy(data_ + offset, &hdr2, FRAME_ALIGNMENT);
+                memcpy(data_ + offset, &hdr2, FRAME_ALIGNMENT);
                 pending_write_pos_ = w + record_size;
                 has_reservation_ = true;
                 return std::span<std::byte>(data_+offset+FRAME_ALIGNMENT, payload_len);
@@ -112,7 +129,7 @@ namespace shmbus{
                     std::optional<std::span<std::byte>> reserve = try_reserve(msg_type,static_cast<uint32_t>(payload.size()));
                     if(!reserve) return false;
                     if(!payload.empty())
-                        std::memcpy(reserve->data(), payload.data(), payload.size());
+                        memcpy(reserve->data(), payload.data(), payload.size());
                     commit();
                 return true;
            }
@@ -141,12 +158,14 @@ namespace shmbus{
             local_read_pos_{cached_write_pos},cached_write_pos_{cached_write_pos}{
         }
         
-        void detach(){
+        void detach() noexcept{
             if(slot_idx_>=0){
                 header_->reliable_active_mask.fetch_and(((1<<16)-1)^(1<<slot_idx_));//atomic
                 slot_->pid.store(0);
                 header_->claimed_mask.fetch_and(((1<<16)-1)^(1<<slot_idx_));
                 slot_idx_ = -1;
+                slot_ = nullptr;
+                header_ = nullptr;
             }
         }
 
@@ -161,7 +180,7 @@ namespace shmbus{
             size_t total_bytes = sizeof(SpmcHeader) + capacity;
             ShmRegion region = ShmRegion::open(name, total_bytes);
             auto* base = static_cast<std::byte*>(region.data());
-            std::byte* slots = sizeof(SpmcHeader) + base;
+           std::byte* slots = sizeof(SpmcHeader) + base;
             uint64_t mask = capacity  - 1;
             SpmcHeader* header= static_cast<SpmcHeader*>(region.data());
             while(header->ready.load(std::memory_order_acquire)==0)
@@ -171,14 +190,14 @@ namespace shmbus{
                 throw std::runtime_error("Mismatched Headers");
             }
             //A CAS LOOP on cold path
-            uint32_t expected_mask = header->claimed_mask.load();//atomic
-            uint32_t new_mask;
+            uint16_t expected_mask = header->claimed_mask.load();//atomic
+            uint16_t new_mask;
             ConsumerSlot* slot;
             uint8_t index;
             do{
                 index = std::countr_one(expected_mask);
-                if(index == 0xFFFF) throw std::runtime_error("max consumers reached");
-                new_mask = expected_mask | (1<<index);
+                if(index>=MAX_CONSUMERS) throw std::runtime_error("max consumers reached");
+                new_mask = static_cast<uint16_t>(expected_mask | (1<<index));
                 //used strong as the operations in loop are also costly to the hot_path
             }while(!header->claimed_mask.
                     compare_exchange_strong(expected_mask, new_mask));//atomic
@@ -190,21 +209,22 @@ namespace shmbus{
             slot->overrun_count = 0;
             
 
-            header->realiable_active_mask.fetch_or(1<<index);//atomic
+            header->reliable_active_mask.fetch_or(1<<index);//atomic
 
             //required as before fetch_or the minimum read may have exceeded upto the below header->write_pos.load()
             //--may--be--optimized
             uint64_t w_after = header->write_pos.load();
             slot->read_pos.store(w_after);
 
-            return ReliableSpmcConsumer(std::move(region),header,slots, slot, mask, slot_idx,
+            return ReliableSpmcConsumer(std::move(region),header,slots, 
+                    slot, mask,index,
                     w_after);
         }
         
 
         //cannot copy as it will lead to the copyconsumer being not registered in the bitmask of the header and will become non reliable
-        ReliableSpmcConsumer(ReliableSpmcConsumer&)=delete;
-        ReliableSpmcConsumer& operator=(ReliableSpmcConsumer&)=delete;
+        ReliableSpmcConsumer(const ReliableSpmcConsumer&)=delete;
+        ReliableSpmcConsumer& operator=(const ReliableSpmcConsumer&)=delete;
     
         ReliableSpmcConsumer(ReliableSpmcConsumer&& other) noexcept
             : region_{std::move(other.region_)},
@@ -222,7 +242,7 @@ namespace shmbus{
                 region_=std::move(other.region_);
                 header_=std::exchange(other.header_, nullptr);
                 data_ = std::exchange(other.data_, nullptr);
-                slot_ = std::exchnage(other.slot_, nullptr);
+                slot_ = std::exchange(other.slot_, nullptr);
                 mask_ = other.mask_;
                 slot_idx_ = std::exchange(other.slot_idx_, -1);
                 local_read_pos_ = other.local_read_pos_;
@@ -238,21 +258,22 @@ namespace shmbus{
                     if(local_read_pos_==cached_write_pos_)
                         return false;
                 }
-                uint64_t offset = r&mask_;
+                uint64_t offset =local_read_pos_&mask_;
                 //avoided referencing only two fields of the header as later compatibility issues may arise and compiler will optimize using vectorization whenevery the 2 memcpy are required it will only memcpy those two fields of the struct
                     MessageHeader hdr{};
                     std::memcpy(&hdr, data_ + offset, sizeof(MessageHeader));
                     std::size_t step = framed_size(hdr.length);
 
                     if(SHMBUS_PADDING_MSG == hdr.msg_type) [[unlikely]]{
-                        r+=step;
+                        local_read_pos_+=step;
                         offset = 0;
-                        std::memcpy(&hdr, slots_ + offset, sizeof(MessageHeader));
+                        std::memcpy(&hdr, data_ + offset, sizeof(MessageHeader));
                         step = framed_size(hdr.length);
                     }
                     //calls on_message(msg_header, span<byte> with len and addr in it);
                     on_message(hdr, std::span<const std::byte>
-                            {slots_+offset+FRAME_ALIGNMENT,hdr.length});
+                            {data_+offset+FRAME_ALIGNMENT,hdr.length});
+                    local_read_pos_+=step;
                     slot_->read_pos.store(local_read_pos_);//atomic
                     return true;
             }

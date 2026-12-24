@@ -46,12 +46,13 @@ struct alignas(CACHE_LINE_SIZE) SpmcHeader{
 
     explicit SpmcHeader(uint64_t capacity_): write_pos{0}, claim_pos{0},reliable_active_mask{0}, 
              consumers{}, claimed_mask{0},magic{SHM_MAGIC}, 
-            max_consumers{MAX_CONSUMERS},
-            capacity{capacity_}, version{SHM_VERSION}, ready{0}{
+           capacity{capacity_}, max_consumers{MAX_CONSUMERS},
+           version{SHM_VERSION}, ready{0}{
+                
         static_assert(sizeof(ConsumerSlot)==CACHE_LINE_SIZE);
         static_assert(sizeof(SpmcHeader) % FRAME_ALIGNMENT == 0);
         //static_assert(std::atomic<SlotState>::is_always_lock_free);
-        static_assert(std::atomic<ConsumerMode>::is_always_lock_free);
+        //static_assert(std::atomic<ConsumerMode>::is_always_lock_free);
         static_assert(std::atomic<pid_t>::is_always_lock_free);
     }
 };
