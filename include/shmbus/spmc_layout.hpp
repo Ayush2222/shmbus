@@ -7,10 +7,13 @@
 #include <cstdint>
 
 namespace shmbus{
+/*Due to design choice enum no longer required
 enum class ConsumerMode : uint32_t{
     Reliable,
     BestEffort
 };
+*/
+
 /*
 enum class SlotState : uint32_t{
     Free,
@@ -22,7 +25,7 @@ abandoned idea, using bitmasks instead
 
 struct alignas(CACHE_LINE_SIZE) ConsumerSlot{
     //std::atomic<SlotState> state;
-    std::atomic<ConsumerMode> mode;
+    //std::atomic<ConsumerMode> mode;
     std::atomic<pid_t> pid;
     std::atomic<uint64_t> read_pos;
     std::atomic<uint64_t> overrun_count;
