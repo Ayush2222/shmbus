@@ -28,7 +28,7 @@ struct alignas(CACHE_LINE_SIZE) ConsumerSlot{
     //std::atomic<ConsumerMode> mode;
     std::atomic<pid_t> pid;
     std::atomic<uint64_t> read_pos;
-    std::atomic<uint64_t> overrun_count;
+//    std::atomic<uint64_t> overrun_count;
 };
 
 struct alignas(CACHE_LINE_SIZE) SpmcHeader{

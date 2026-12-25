@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 project(shmbus VERSION 0.1.0 LANGUAGES CXX)
 
+add_library(shmbus INTERFACE)
 add_library(shmbus::shmbus ALIAS shmbus)
 
 target_compile_features(shmbus INTERFACE cxx_std_20)
@@ -32,6 +33,7 @@ if(SHMBUS_BUILD_TESTS)
     add_shmbus_test(test_stub       tests/test_stub.cpp)
     add_shmbus_test(test_spmc       tests/test_spmcbus.cpp)
     add_shmbus_test(test_spmc2      tests/test_spmc_2.cpp)
+    add_shmbus_test(test_spmc_unit      tests/test_spmc_unit.cpp)
 endif()
 
 option(SHMBUS_BUILD_BENCHMARKS "Build latency and throughput benchmarks" ON)

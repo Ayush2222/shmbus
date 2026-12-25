@@ -26,6 +26,7 @@ namespace shmbus {
         uint64_t cached_min_read_pos_;
         uint64_t next_seq_;
         uint64_t pending_write_pos_;
+        uint64_t last_fence_write_pos_;
         bool has_reservation_;
 
 //        uint64_t compute_min_read_pos(const uint64_t w) const {
@@ -53,7 +54,7 @@ namespace shmbus {
                   capacity_{capacity},
 //              mask_{capacity-1},
                   cached_min_read_pos_{0}, next_seq_{0},
-                  pending_write_pos_{0}, has_reservation_{false} {}
+                  pending_write_pos_{0},last_fence_write_pos_{0}, has_reservation_{false} {}
 
     public:
         static SpmcProducer create(const std::string &name,
@@ -63,7 +64,7 @@ namespace shmbus {
                 throw std::invalid_argument("wrong capacity_configuration");
             }
             ShmRegion region = ShmRegion::create(name, sizeof(SpmcHeader) + byte_capacity);
-            SpmcHeader *header = new(region.data()) SpmcHeader{static_cast<uint32_t>(byte_capacity)};
+            SpmcHeader *header = new(region.data()) SpmcHeader{static_cast<uint64_t>(byte_capacity)};
             //BusHeader* header = region.data();//removed reinterpret cast
             header->ready.store(1, std::memory_order_release);//atomic indicates that the non atomic header is created
             std::byte *data = static_cast<std::byte *>(region.data()) + sizeof(SpmcHeader);
@@ -101,8 +102,13 @@ namespace shmbus {
             if (free_space < total_req) {
 
 //                cached_min_read_pos_ = compute_min_read_pos(w);//call to func containing atomic
+                if(w!=last_fence_write_pos_) { // optimises the spinning on try_reserve when the capacity is small and we require only once to apply the fence not all the time
+                    std::atomic_thread_fence(
+                            std::memory_order_seq_cst);//required due to dekker problem with the store from commit
+                    last_fence_write_pos_= w;
+                }
                 uint64_t min_pos = w;
-                uint64_t mask = header_->reliable_active_mask.load(std::memory_order_acquire);//atomic needs acquire to match the attach release only then we can tell if the read pos syncs or not
+                uint16_t mask = header_->reliable_active_mask.load(std::memory_order_acquire);//atomic needs acquire to match the attach release only then we can tell if the read pos syncs or not
                 while (mask != 0){
                     int bit_index = std::countr_zero(mask);//computation
                     min_pos = std::min(min_pos, header_->consumers[bit_index].read_pos.load(std::memory_order_acquire));//atomic//due to the try_poll releases we need to acquire here so that this line syncs that release
@@ -119,7 +125,9 @@ namespace shmbus {
                 }
             }
             header_->claim_pos.store(w + total_req, std::memory_order_relaxed);//atomic //may change later memory ordering requirement
-
+            std::atomic_thread_fence(std::memory_order_release);//required for claim pos store which publishes the requirement of the write thread
+            //the store memcpy should not go above the claim_pos store
+            //acquire does not work are it allows the store-store exchange;
             if (wrap)[[unlikely]] {
                 const auto hdr = MessageHeader{static_cast<uint32_t>(remaining - FRAME_ALIGNMENT),
                                                SHMBUS_PADDING_MSG, {}, {}};
@@ -152,10 +160,6 @@ namespace shmbus {
 //api func
     };
 
-    enum class PollStatus : uint8_t {
-        Empty, Message, Overrun
-    };
-
 //Taking a design choice which optimizes but code bloat may occur
 //Making two ReliableSpmcConsumer and BestEffortSpmcConsumer seperately
 //It makes the ReliableSpmcConsumer faster which is required for low latency
@@ -179,7 +183,7 @@ namespace shmbus {
         }
         void detach() noexcept {
             if (slot_idx_ >= 0) {
-                header_->reliable_active_mask.fetch_and(((1 << 16) - 1) ^ (1 << slot_idx_), std::memory_order_acquire);//atomic //needs to be release due to the function boundary of try poll deleted in -03
+                header_->reliable_active_mask.fetch_and(((1 << 16) - 1) ^ (1 << slot_idx_), std::memory_order_release);//atomic //needs to be release due to the function boundary of try poll deleted in -03
                 slot_->pid.store(0, std::memory_order_relaxed);//only stored and no other dependent operations
                 header_->claimed_mask.fetch_and(((1 << 16) - 1) ^ (1 << slot_idx_), std::memory_order_release);//atomic to sync the reliable active mask in attach
                 slot_idx_ = -1;
@@ -212,7 +216,7 @@ namespace shmbus {
                 throw std::runtime_error("Mismatched Headers");
             }
             //A CAS LOOP on cold path -> gets the slot index
-            uint16_t expected_mask = header->claimed_mask.load(std::memory_order_relaxed);//atomic // to sync the reliable mask here from the detach
+            uint16_t expected_mask = header->claimed_mask.load(std::memory_order_relaxed);//atomic // to sync the reliable mask here from the detach //no need to sync it is fine
             uint16_t new_mask;
             uint8_t index;
             do {
@@ -227,15 +231,24 @@ namespace shmbus {
             ConsumerSlot* slot = &(header->consumers[index]);
             slot->read_pos.store(start_pos,std::memory_order_relaxed);//atomic this can be relaxed as not observed by any other thread this operation
             slot->pid.store(::getpid(),std::memory_order_relaxed);//currently no loads are there and does not need sync
-            slot->overrun_count.store(0, std::memory_order_relaxed);//currently no loads are there and does not need sync
+//            slot->overrun_count.store(0, std::memory_order_relaxed);//currently no loads are there and does not need sync
 
-            header->reliable_active_mask.fetch_or(1 << index,std::memory_order_release);//atomic //release should be there
+            //one of the approach{
+//            header->reliable_active_mask.fetch_or(1 << index,std::memory_order_release);//atomic //release should be there
+//            //acquire also required as the below load cannot go above this and the load cannot release
+//
+//            std::atomic_thread_fence(std::memory_order_seq_cst);
+//            //required as before fetch_or the minimum read may have exceeded upto the below header->write_pos.load()
+//            // //--may--be--optimized
+//            uint64_t w_after = header->write_pos.load(std::memory_order_relaxed);//atomic does not need any more sync
+            //} second approach {
+            header->reliable_active_mask.fetch_or(1 << index,std::memory_order_seq_cst);//atomic //release should be there
             //acquire also required as the below load cannot go above this and the load cannot release
 
-            std::atomic_thread_fence(std::memory_order_seq_cst);
             //required as before fetch_or the minimum read may have exceeded upto the below header->write_pos.load()
-            //--may--be--optimized
-            uint64_t w_after = header->write_pos.load(std::memory_order_relaxed);//atomic does not need any more sync
+            // //--may--be--optimized
+            uint64_t w_after = header->write_pos.load(std::memory_order_seq_cst);//atomic does not need any more sync
+            //}this approach is faster due to assemby ins generated on both arm and x86 are better for this even though it has the seq_cst which applies acquire on the fetch_or
             slot->read_pos.store(w_after,std::memory_order_relaxed);//atomic this does not publish data maybe relaxed
 
             return ReliableSpmcConsumer(std::move(region), header, slots,
@@ -301,5 +314,112 @@ namespace shmbus {
             return true;
         }
     };
+    enum class PollStatus : uint8_t {
+        Empty, Message, Overrun
+    };
+    class BestEffortSpmcConsumer{
+        ShmRegion region_;
+        const SpmcHeader* header_;
+        const std::byte* data_;
+        uint64_t mask_;
+        uint64_t local_read_pos_;
+        uint64_t cached_write_pos_;
+        uint64_t overrun_count_;
+        std::vector<std::byte> log_book;
+        BestEffortSpmcConsumer(ShmRegion&& reg, SpmcHeader* hdr,const std::byte* slots, uint64_t mask, uint64_t start_pos):
+        region_{std::move(reg)}, header_{hdr}, data_{slots},
+        mask_{mask}, local_read_pos_{start_pos},
+        cached_write_pos_{start_pos}, overrun_count_{0}, log_book{std::vector<std::byte>((mask+1)>> 1)}
+        {}
 
+        PollStatus resync_on_overrun() noexcept{
+            ++overrun_count_;
+            uint64_t w = header_->write_pos.load();//atomic
+            local_read_pos_ = w;
+            cached_write_pos_ = w;
+            return PollStatus::Overrun;
+        }
+    public:
+        BestEffortSpmcConsumer& operator=(const BestEffortSpmcConsumer&)=delete;
+        BestEffortSpmcConsumer(BestEffortSpmcConsumer&)=delete;
+        BestEffortSpmcConsumer& operator=(BestEffortSpmcConsumer&&)=default;
+        BestEffortSpmcConsumer(BestEffortSpmcConsumer&&)=default;
+
+        [[nodiscard]] uint64_t overrun_count() const noexcept {return overrun_count_;}
+
+        static BestEffortSpmcConsumer attach(const std::string& name, std::size_t capacity){
+            if (capacity == 0 || (capacity & (capacity - 1)) != 0 || capacity < 2 * FRAME_ALIGNMENT)
+                throw std::invalid_argument("capacity must be a power of 2");
+            /*gets the shm_region opened*/
+            size_t total_bytes = sizeof(SpmcHeader) + capacity;
+            ShmRegion region = ShmRegion::open(name, total_bytes);
+            auto *base = static_cast<std::byte *>(region.data());
+            std::byte *slots = sizeof(SpmcHeader) + base;
+            uint64_t mask = capacity - 1;
+            SpmcHeader *header = static_cast<SpmcHeader *>(region.data());
+
+            //waits for construction acquires the ready to know that construction is done
+            while (header->ready.load(std::memory_order_acquire) == 0)//atomic loops till the header is finished constructing
+                std::this_thread::yield();
+            //basic checks
+            if (!(header->magic == SHM_MAGIC && header->version == SHM_VERSION &&
+                  header->capacity == capacity)) {
+                throw std::runtime_error("Mismatched Headers");
+            }
+            uint64_t start_pos = header->write_pos.load(std::memory_order_acquire);//atomic after this func-> the try_poll will read the data so need the sync with the write
+            return BestEffortSpmcConsumer(std::move(region), header, slots, mask, start_pos);
+        }
+
+        template<typename Handler>
+        PollStatus try_poll(Handler&& on_message){
+            if(local_read_pos_==cached_write_pos_){
+                cached_write_pos_ = header_->write_pos.load(std::memory_order_acquire);//atomic
+                if(local_read_pos_==cached_write_pos_){
+                    return PollStatus::Empty;
+                }
+            }
+            const uint64_t start_pos = local_read_pos_;
+            uint64_t r = local_read_pos_;
+//            uint64_t capacity_ = (mask_+1);
+
+            uint64_t c_before = header_->claim_pos.load(std::memory_order_relaxed);//atomic
+
+            if(c_before - start_pos > (mask_+1)){
+                return resync_on_overrun();
+            }
+
+            uint64_t offset = r&mask_;
+            MessageHeader hdr{};
+            std::memcpy(&hdr, data_+offset, sizeof(MessageHeader));
+
+            if(hdr.msg_type==SHMBUS_PADDING_MSG) [[unlikely]]{
+                //the copy of the hdr may be torn half of it may be from the previous iteration and half after the capcity was full
+                if(hdr.length>(mask_+1)-offset-FRAME_ALIGNMENT){return resync_on_overrun();}
+                std::size_t pad_step = framed_size(hdr.length);
+                // torn read leads to wrong length which may fit with frame_alignment but not exactly
+                if(pad_step!=(mask_+1)-offset){return resync_on_overrun();}
+                r+=pad_step;
+                offset=0;
+                std::memcpy(&hdr, data_, sizeof(MessageHeader));
+                //the offset 0 msg may be torn in a edge case such that the 0xFFFF is read which leads to overrun
+                if(hdr.msg_type==SHMBUS_PADDING_MSG){return resync_on_overrun();}
+            }
+
+            //for real msg after checked for padding
+            //checks size boundary proper
+            if(hdr.length > ((mask_+1)>>1) - FRAME_ALIGNMENT){return resync_on_overrun();}
+            std::size_t step = framed_size(hdr.length);
+            if(step > ((mask_+1)>>1) || step > (mask_+1)-offset){return resync_on_overrun();}
+
+            if(hdr.length!=0){std::memcpy(log_book.data(), data_+offset+FRAME_ALIGNMENT,hdr.length);}
+
+            std::atomic_thread_fence(std::memory_order_acquire);//all loads of data should not exchange with this
+            uint64_t c_after = header_->claim_pos.load(std::memory_order_relaxed);//atomic
+            if(c_after-start_pos > (mask_+1)){return resync_on_overrun();}//equality is not a issue
+
+            local_read_pos_ = r+step;
+            on_message(hdr, std::span<const std::byte>{log_book.data(), hdr.length});
+            return PollStatus::Message;
+        }
+    };
 }
