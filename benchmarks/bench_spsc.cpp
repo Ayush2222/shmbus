@@ -151,6 +151,8 @@ void run_throughput(int core_a, int core_b) {
 }
 
 int main() {
+    shm_unlink("/shmbus_bench_a2b");
+    shm_unlink("/shmbus_bench_b2a");
     run_pingpong_latency(/*core_a=*/0, /*core_b=*/1);
     run_throughput(/*core_a=*/0, /*core_b=*/1);
     return 0;

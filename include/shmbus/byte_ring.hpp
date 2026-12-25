@@ -77,7 +77,7 @@ namespace shmbus{
                 }
                 if(wrap)[[unlikely]]{
                     const auto hdr = MessageHeader{static_cast<uint32_t>(remaining-FRAME_ALIGNMENT),
-                            SHMBUS_PADDING_MSG};
+                            SHMBUS_PADDING_MSG,{},{}};
                     std::memcpy(data_ + offset, &hdr, FRAME_ALIGNMENT);
                     w+=remaining;
                     offset = 0;
@@ -115,7 +115,7 @@ namespace shmbus{
         std::byte* slots_;
         uint64_t mask_;
         uint64_t cached_write_pos_;
-        ByteRingConsumer(ShmRegion&& region,BusHeader* header, std::byte* slots,uint64_t mask,uint64_t cached_write_pos): 
+        ByteRingConsumer(ShmRegion&& region,BusHeader* header, std::byte* slots,uint64_t mask,uint64_t cached_write_pos):
             region_{std::move(region)}, header_{header}, slots_{slots}, mask_{mask}, cached_write_pos_{cached_write_pos}{}
     public:
         static ByteRingConsumer open(const std::string& name,std::size_t capacity){

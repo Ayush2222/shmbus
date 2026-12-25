@@ -37,16 +37,15 @@ struct alignas(CACHE_LINE_SIZE) SpmcHeader{
     
     alignas(CACHE_LINE_SIZE) std::atomic<uint16_t> reliable_active_mask; //bitmask1
     ConsumerSlot consumers[MAX_CONSUMERS];
-    std::atomic<uint16_t> claimed_mask;//bitmask2 may change the struct layout later to optimise
+    alignas(CACHE_LINE_SIZE) std::atomic<uint16_t> claimed_mask;//bitmask2 may change the struct layout later to optimise
     uint64_t magic;
     uint64_t capacity;
-    uint8_t max_consumers;
     uint8_t version;
     std::atomic<uint8_t> ready;
 
     explicit SpmcHeader(uint64_t capacity_): write_pos{0}, claim_pos{0},reliable_active_mask{0}, 
              consumers{}, claimed_mask{0},magic{SHM_MAGIC}, 
-           capacity{capacity_}, max_consumers{MAX_CONSUMERS},
+           capacity{capacity_},
            version{SHM_VERSION}, ready{0}{
                 
         static_assert(sizeof(ConsumerSlot)==CACHE_LINE_SIZE);

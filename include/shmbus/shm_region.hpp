@@ -60,7 +60,7 @@ public:
         if(fd == -1){
             errExit("shm_open failed");
         }
-        struct stat buf;
+        struct stat buf{};
         if(fstat(fd, &buf) == -1){
             int saved_errno = errno;
             close(fd);
@@ -84,13 +84,13 @@ public:
         return ShmRegion(addr, size, name, false);
     }
 
-    void* data() const noexcept{
+    [[nodiscard]] void* data() const noexcept{
         return addr_;
     }
-    const std::string& name() const noexcept{
+    [[nodiscard]] const std::string& name() const noexcept{
         return name_;
     }
-    std::size_t size() const noexcept{
+    [[nodiscard]] std::size_t size() const noexcept{
         return size_;
     }
     ~ShmRegion(){

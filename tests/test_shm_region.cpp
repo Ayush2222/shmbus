@@ -4,6 +4,7 @@
 #include <iostream>
 
 int main(){
+    shm_unlink("/shmbus_test_1");
     const std::string name = "/shmbus_test_1";
     const std::size_t size = 4096;
     {

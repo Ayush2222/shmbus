@@ -16,7 +16,7 @@ struct BusHeader{
     alignas(CACHE_LINE_SIZE) std::atomic<uint64_t> read_pos;
     static_assert(std::atomic<uint64_t>::is_always_lock_free);
     static_assert(std::atomic<uint32_t>::is_always_lock_free);
-    BusHeader(uint32_t capacity__): 
+    explicit BusHeader(uint32_t capacity__):
         magic{SHM_MAGIC}, version{SHM_VERSION}, capacity{capacity__}, ready{0}, write_pos{0},
         read_pos{0}
     {

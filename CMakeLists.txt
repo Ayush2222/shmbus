@@ -1,7 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 project(shmbus VERSION 0.1.0 LANGUAGES CXX)
 
-add_library(shmbus INTERFACE)
 add_library(shmbus::shmbus ALIAS shmbus)
 
 target_compile_features(shmbus INTERFACE cxx_std_20)
