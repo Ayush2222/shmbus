@@ -6,6 +6,7 @@
 #include <bit>
 #include <cstring>
 #include <optional>
+#include <vector>
 #include <memory>
 #include <span>
 #include <algorithm>

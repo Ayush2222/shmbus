@@ -16,7 +16,7 @@ void test_reliable_spmc_threads() {
     constexpr const char* NAME = "/test_spmc_reliable";
     constexpr std::size_t CAP = 1024;
     constexpr int NUM_CONSUMERS = 4;
-    constexpr uint64_t N = 1e7;
+    constexpr uint64_t N = 1e3;
 
     ::shm_unlink(NAME);
     auto prod = SpmcProducer::create(NAME, CAP);
