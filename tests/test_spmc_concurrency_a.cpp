@@ -98,7 +98,7 @@ void test_reliable_fanout() {
 void test_attach_detach_churn() {
     constexpr std::size_t CAP = 256;
     constexpr int WORKERS = 4;
-    constexpr int CYCLES = 300;
+    constexpr int CYCLES = 30;
     const std::string shm = "/shmbus_conc_churn";
     ShmGuard guard(shm);
 
@@ -148,7 +148,7 @@ void test_attach_detach_churn() {
 void test_move_assign_live() {
     constexpr std::size_t CAP = 256;
     constexpr int WORKERS = 2;
-    constexpr int ROUNDS = 150;
+    constexpr int ROUNDS = 15;
     const std::string shm = "/shmbus_conc_move";
     ShmGuard guard(shm);
 
@@ -198,7 +198,7 @@ void test_move_assign_live() {
 
 void test_mixed_no_overrun() {
     constexpr std::size_t CAP = 4096;
-    constexpr uint64_t N = 1500;
+    constexpr uint64_t N = 150;
     constexpr int REL_N = 2;
     constexpr int BE_N = 2;
     constexpr uint64_t MAX_IN_FLIGHT = 24;

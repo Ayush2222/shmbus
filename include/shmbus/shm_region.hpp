@@ -15,8 +15,9 @@ private:
     std::size_t size_;
     std::string name_;
     bool owner_;
-    ShmRegion(void* addr, std::size_t size, std::string name, bool owner) noexcept:
-        addr_{addr}, size_{size}, name_{std::move(name)}, owner_{owner}
+    int fd_;
+    ShmRegion(void* addr, std::size_t size, std::string name, bool owner, int fd) noexcept:
+        addr_{addr}, size_{size}, name_{std::move(name)}, owner_{owner},fd_{fd}
     {}
 
 public:
@@ -50,10 +51,11 @@ public:
             }
             errExit("mmap failed", saved_errno);
         }
-        if(close(fd) == -1){
-            errExit("close fd");
-        }
-        return ShmRegion(addr, size, name, true);
+        //if(close(fd) == -1){
+        //    errExit("close fd");
+        //}
+        //retaining fd for file locking and reaping dead ReliableSpmcConsumers
+        return ShmRegion(addr, size, name, true, fd);
     }       
     static ShmRegion open(const std::string& name, std::size_t size){
         int fd = shm_open(name.c_str(), O_RDWR, 0666);
@@ -78,10 +80,10 @@ public:
             }
             errExit("mmap failed", saved_errno);
         }
-        if(close(fd) == -1){
-            errExit("close fd");
-        }
-        return ShmRegion(addr, size, name, false);
+        //if(close(fd) == -1){
+        //    errExit("close fd");
+        //} 
+        return ShmRegion(addr, size, name, false, fd);
     }
 
     [[nodiscard]] void* data() const noexcept{
@@ -93,12 +95,16 @@ public:
     [[nodiscard]] std::size_t size() const noexcept{
         return size_;
     }
+    [[nodiscard]] int get_fd() const noexcept{
+        return fd_;
+    }
+
     ~ShmRegion(){
         if(addr_!=nullptr)
         {
             munmap(addr_, size_);
         }
-
+        if(fd_>=0) close(fd_);
         if(owner_ && shm_unlink(name_.c_str())==-1){}
     }
     ShmRegion(const ShmRegion&)=delete;
@@ -109,7 +115,8 @@ public:
         addr_{std::exchange(shm_reg.addr_, nullptr)},  
         size_{std::exchange(shm_reg.size_,0)}, 
         name_{std::move(shm_reg.name_)},
-        owner_{std::exchange(shm_reg.owner_, false)}
+        owner_{std::exchange(shm_reg.owner_, false)},
+        fd_{std::exchange(fd_, -1)}
         {}
     ShmRegion& operator=(ShmRegion&& shm_reg) noexcept{
         if(this!=&shm_reg){
@@ -123,6 +130,7 @@ public:
             addr_ = std::exchange(shm_reg.addr_, nullptr);
             size_ = std::exchange(shm_reg.size_, 0);
             owner_ = std::exchange(shm_reg.owner_, false);
+            fd_ = std::exchange(shm_reg.fd_, -1);
         }
         return *this;
     }
