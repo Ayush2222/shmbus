@@ -3,6 +3,7 @@
 #include "shm_region.hpp"
 #include "spmc_layout.hpp"
 #include "framing.hpp"
+#include "ofd_lock.hpp"
 #include <bit>
 #include <cstring>
 #include <optional>
@@ -73,6 +74,10 @@ namespace shmbus {
                   pending_write_pos_{0},last_fence_write_pos_{0}, has_reservation_{false} {}
 
     public:
+        uint64_t reaped_count() const noexcept{
+            return header_->reaped_count.load();
+        }
+
         static SpmcProducer create(const std::string &name,
                                    std::size_t byte_capacity) {
             if (!((byte_capacity & (byte_capacity - 1)) == 0 &&
@@ -184,18 +189,10 @@ namespace shmbus {
 //Making two ReliableSpmcConsumer and BestEffortSpmcConsumer seperately
 //It makes the ReliableSpmcConsumer faster which is required for low latency
 //As it will make the cache tighter for smaller struct for ReliableSpmcConsumer
-namespace detail{
-    inline void finish_teardown(SpmcHeader* hdr, int idx, uint64_t epoch) noexcept{
-        const uint16_t bit = static_cast<uint16_t>(~(1u<<idx));
-        hdr->reliable_active_mask.fetch_and(~bit);
-        hdr->consumers[idx].pid.store(0);
-        hdr->consumers[idx].state.store(make_state(epoch+1, STATE_IDLE));
-        hdr->claimed_mask.fetch_and(~(1ULL << idx));
-    }
     struct BusFullError : std::runtime_error {
         using std::runtime_error::runtime_error;
-    }
-}
+    };
+
     class ReliableSpmcConsumer {
         ShmRegion region_;
         SpmcHeader *header_;
@@ -208,11 +205,14 @@ namespace detail{
         uint64_t local_epoch_{0};
 
         ReliableSpmcConsumer(ShmRegion &&region, SpmcHeader *header, std::byte *data,
-                             ConsumerSlot *slot, uint64_t mask, int slot_idx, uint64_t cached_write_pos) :
+                             ConsumerSlot *slot, uint64_t mask, 
+                             int slot_idx, uint64_t cached_write_pos,
+                             uint64_t local_epoch) :
             region_{std::move(region)},
                 header_{header}, data_{data}, slot_{slot}, mask_{mask}, slot_idx_{slot_idx},
                 local_read_pos_{cached_write_pos}, 
-                cached_write_pos_{cached_write_pos}{
+                cached_write_pos_{cached_write_pos},
+                local_epoch_{local_epoch}{
         }
         void detach() noexcept {
             if (slot_idx_ >= 0) {
@@ -220,12 +220,12 @@ namespace detail{
                 if(slot_->state.compare_exchange_strong(
                             expected, make_state(local_epoch_, STATE_DETACHING))
                             ){
-                    finish_teardown(header_, slot_idx_, local_epoch_);
+                    detail::finish_teardown(header_, slot_idx_, local_epoch_);
                 }
                 
-                ofd_unlock(region_.fd(), slot_lock_offset(slot_idx_, local_epoch));
+                ofd_unlock(region_.fd(), slot_lock_offset(slot_idx_, local_epoch_));
                 //header_->reliable_active_mask.fetch_and(((1 << 16) - 1) ^ (1 << slot_idx_), std::memory_order_release);//atomic //needs to be release due to the function boundary of try poll deleted in -03
-                slot_->pid.store(0, std::memory_order_relaxed);//only stored and no other dependent operations
+                //slot_->pid.store(0, std::memory_order_relaxed);//only stored and no other dependent operations
                 //header_->claimed_mask.fetch_and(((1 << 16) - 1) ^ (1 << slot_idx_), std::memory_order_release);//atomic to sync the reliable active mask in attach
                 slot_idx_ = -1;
                 slot_ = nullptr;
@@ -288,19 +288,18 @@ namespace detail{
                 slot = &(header->consumers[index]);
                 uint64_t s_before = slot->state.load();
                 if((s_before&STATE_MASK)!=STATE_IDLE){//another attach already occupied this slot
-                    expected_word = header.claimed_word.load();
+                    expected_word = header->claimed_word.load();
                     continue;
                 }
 
-                const uint64_t new_word = (expected_word + (1ULL<<16)) | 
-                    static_cast<uint64_t>(claimed_bits | (1u<<index));
+                const uint64_t new_word = (expected_word + (1ULL<<16)) | (1u<<index);
                 if(!header->claimed_word.compare_exchange_strong(expected_word,new_word))
                     continue;
                 my_epoch = s_before >>2;
                 
                 //after cas locking a choice of design pattern to be less dependent on the kernel mechanics and keeping the contention handling with the program
                 
-                //lock might fail due to the reaper holding the lock or spuriously as it is a syscall
+                //lock might fail spuriously as it is a syscall
                 if(!ofd_try_lock(region.fd(), slot_lock_offset(index, my_epoch))){
                     uint64_t exp_s = s_before;
                     //tries to teardown in case the lock failed spuriously
@@ -313,8 +312,7 @@ namespace detail{
                 }
 
                 uint64_t exp_s = s_before;
-                //before the lock acquired if the thread was preempted then the reaper reaps it and advances the state then this thread got the lock on the old state and should ideally not get the active because it is reaped thus we need a store instead of compare_exchange
-
+                //before the lock acquired if the thread was preempted then the reaper reaps it and advances the state then this thread got the lock on the old state and should ideally not get the active because it is reaped thus we need a compare_exchange instead of store
                 //also solves another race in which the consumer claimed the word then the reaper checked if the thread is locked and found no, then this thread locks and the reaper now wins the CAS idle to detached then this thread should fail here and the reaper will finish teardown
                 if(!slot->state.compare_exchange_strong
                         (exp_s, make_state(my_epoch, STATE_ACTIVE))){
@@ -352,7 +350,7 @@ namespace detail{
 
             return ReliableSpmcConsumer(std::move(region), header, slots,
                                         slot, mask, index,
-                                        w_after);
+                                        w_after, my_epoch);
         }
 
 
@@ -370,7 +368,7 @@ namespace detail{
                   slot_idx_{std::exchange(other.slot_idx_, -1)},
                   local_read_pos_{other.local_read_pos_},
                   cached_write_pos_{other.cached_write_pos_},
-                  local_epoch_{std::exchange(other.local_epoch_, 0)},
+                  local_epoch_{std::exchange(other.local_epoch_, 0)}
                     {}
 
         ReliableSpmcConsumer &operator=(ReliableSpmcConsumer &&other) noexcept {
@@ -442,7 +440,7 @@ namespace detail{
             return PollStatus::Overrun;
         }
     public:
-        bool is_producer_alive() noexcept{
+        bool is_producer_alive()const noexcept{
             return ofd_is_locked(region_.fd(), PRODUCER_LOCK_OFFSET);
         }
 

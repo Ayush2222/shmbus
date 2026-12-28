@@ -1,0 +1,90 @@
+#pragma once
+#include "spmc_layout.hpp"
+#include "shm_region.hpp"
+#include "ofd_lock.hpp"
+#include <string>
+#include <array>
+
+namespace shmbus{
+    class SpmcReaper{
+        ShmRegion region_;
+        SpmcHeader* header_;
+        std::array<uint64_t, MAX_CONSUMERS> seen_idle_state_{};
+        std::array<bool, MAX_CONSUMERS> has_seen_idle_{};
+        SpmcReaper(ShmRegion&& reg, SpmcHeader* header): region_{std::move(reg)}, header_{header}{}
+        public:
+        static SpmcReaper attach(const std::string& name, std::size_t capacity){
+            std::size_t total_bytes = sizeof(SpmcHeader) + capacity;
+            ShmRegion region = ShmRegion::open(name, total_bytes);
+            SpmcHeader *header = static_cast<SpmcHeader *>(region.data());
+
+            while (header->ready.load(std::memory_order_acquire) == 0)//atomic loops till the header is finished constructing
+                std::this_thread::yield();
+            if (!(header->magic == SHM_MAGIC && header->version == SHM_VERSION &&
+                  header->capacity == capacity)) {
+                throw std::runtime_error("Mismatched Headers");
+            }
+            return SpmcReaper(std::move(region), header);
+        }        
+        std::size_t reap_once() noexcept{
+            if(!ofd_try_lock(region_.fd(), REAPER_LOCK_OFFSET)) return 0;
+            uint16_t mask = static_cast<uint16_t>(0xFFFFu & header_->claimed_word.load());
+            std::size_t reaped = 0;
+            for(uint64_t i =0;i<MAX_CONSUMERS;++i){
+                if(!(mask & (1u<<i))){
+                    has_seen_idle_[i]=false;
+                    continue;
+                }
+                ConsumerSlot* slot = &(header_->consumers[i]);
+                int fd = region_.fd();
+                uint64_t s = slot->state.load();
+                uint64_t st = s&STATE_MASK;//may to optimised datatype
+                uint64_t epoch = s>>2;
+                if(st==STATE_ACTIVE){
+                    has_seen_idle_[i] = false;//a TOCTOU requires CAS
+                    if(!ofd_is_locked(fd, slot_lock_offset(i, epoch))){
+                        if(slot->state.compare_exchange_strong
+                                (s, (epoch<<2)|STATE_DETACHING)){
+                            detail::finish_teardown(header_, i, epoch);
+                            reaped+=1;
+                            header_->reaped_count.fetch_add(1);
+                        }
+                    }
+                }else if(st==STATE_DETACHING){
+                    has_seen_idle_[i] = false;
+                    if(!ofd_is_locked(fd,slot_lock_offset(i, epoch)) && 
+                            slot->state.load()==s){
+                    detail::finish_teardown(header_, i, epoch);
+                        reaped+=1;
+                        header_->reaped_count.fetch_add(1);
+                    }
+                }else if(st==STATE_IDLE){
+                    if(ofd_is_locked(fd, slot_lock_offset(i,epoch))
+                            ||(epoch>0 && ofd_is_locked(fd, slot_lock_offset(i, epoch-1)))){
+                    //the epoch-1 check is required as the detach process might be ongoing inwhich the lock is still held and the epoch was increased before getting preempted
+                        has_seen_idle_[i] = false;continue;
+                    }
+                    if((header_->claimed_word.load() & (1ULL << i)) !=0){
+                        if(!has_seen_idle_[i] || seen_idle_state_[i]!=s){
+                            seen_idle_state_[i] = s;
+                            has_seen_idle_[i]=true;
+                        }else if(slot->state.compare_exchange_strong
+                                (s, (epoch<<2)|STATE_DETACHING)){
+                                detail::finish_teardown(header_, i, epoch);
+                                reaped+=1;
+                                has_seen_idle_[i] =false;
+                                header_->reaped_count.fetch_add(1);
+                        }
+                        
+                    }else{
+                        has_seen_idle_[i] = false;continue;
+                    }
+
+                }
+            }
+            ofd_unlock(region_.fd(), REAPER_LOCK_OFFSET);
+            return reaped;
+        }   
+    };
+
+}

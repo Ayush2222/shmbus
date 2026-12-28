@@ -95,7 +95,7 @@ public:
     [[nodiscard]] std::size_t size() const noexcept{
         return size_;
     }
-    [[nodiscard]] int get_fd() const noexcept{
+    [[nodiscard]] int fd() const noexcept{
         return fd_;
     }
 

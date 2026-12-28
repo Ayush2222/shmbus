@@ -36,7 +36,7 @@ namespace shmbus{
         return true;
     }    
     inline void ofd_unlock(int fd, off_t offset) noexcept{
-        if(fd<0) return false;
+        
         struct flock lock{};
         lock.l_type = F_UNLCK;
         lock.l_whence = SEEK_SET;

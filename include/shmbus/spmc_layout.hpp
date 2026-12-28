@@ -33,6 +33,7 @@ struct alignas(CACHE_LINE_SIZE) ConsumerSlot{
     std::atomic<uint64_t> state;
 };
 
+
 constexpr uint64_t STATE_MASK = 3ULL;
 constexpr uint64_t STATE_IDLE = 0ULL;
 constexpr uint64_t STATE_ACTIVE = 1ULL;
@@ -58,7 +59,7 @@ struct alignas(CACHE_LINE_SIZE) SpmcHeader{
     std::atomic<uint8_t> ready;
 
     explicit SpmcHeader(uint64_t capacity_): write_pos{0}, claim_pos{0},reliable_active_mask{0}, 
-             consumers{}, claimed_mask{0},magic{SHM_MAGIC}, 
+             consumers{}, claimed_word{0},magic{SHM_MAGIC}, 
            capacity{capacity_},
            version{SHM_VERSION}, ready{0}{
                 
@@ -69,5 +70,14 @@ struct alignas(CACHE_LINE_SIZE) SpmcHeader{
         static_assert(std::atomic<pid_t>::is_always_lock_free);
     }
 };
-    
+
+namespace detail{
+    inline void finish_teardown(SpmcHeader* hdr, int idx, uint64_t epoch) noexcept{
+        const uint16_t bit = static_cast<uint16_t>(~(1u<<idx));
+        hdr->reliable_active_mask.fetch_and(bit);
+        hdr->consumers[idx].pid.store(0);
+        hdr->consumers[idx].state.store(make_state(epoch+1, STATE_IDLE));
+        hdr->claimed_word.fetch_and(~(1ULL << idx));
+    }
+}
 }
