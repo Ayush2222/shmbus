@@ -2,9 +2,11 @@
 #include "spmc_layout.hpp"
 #include "shm_region.hpp"
 #include "ofd_lock.hpp"
+#include <thread>
+#include <stdexcept>
 #include <string>
 #include <array>
-
+#include <iostream> //temporary --can be deleted
 namespace shmbus{
     class SpmcReaper{
         ShmRegion region_;
@@ -48,6 +50,7 @@ namespace shmbus{
                             detail::finish_teardown(header_, i, epoch);
                             reaped+=1;
                             header_->reaped_count.fetch_add(1);
+                            std::cout << "[reap] slot=" << i << " st=" << st << " epoch=" << epoch << "\n";
                         }
                     }
                 }else if(st==STATE_DETACHING){
@@ -57,6 +60,7 @@ namespace shmbus{
                     detail::finish_teardown(header_, i, epoch);
                         reaped+=1;
                         header_->reaped_count.fetch_add(1);
+                        std::cout << "[reap] slot=" << i << " st=" << st << " epoch=" << epoch << "\n";
                     }
                 }else if(st==STATE_IDLE){
                     if(ofd_is_locked(fd, slot_lock_offset(i,epoch))
@@ -74,6 +78,7 @@ namespace shmbus{
                                 reaped+=1;
                                 has_seen_idle_[i] =false;
                                 header_->reaped_count.fetch_add(1);
+                                std::cout << "[reap] slot=" << i << " st=" << st << " epoch=" << epoch << "\n";
                         }
                         
                     }else{

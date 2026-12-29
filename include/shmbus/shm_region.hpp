@@ -116,7 +116,7 @@ public:
         size_{std::exchange(shm_reg.size_,0)}, 
         name_{std::move(shm_reg.name_)},
         owner_{std::exchange(shm_reg.owner_, false)},
-        fd_{std::exchange(fd_, -1)}
+        fd_{std::exchange(shm_reg.fd_, -1)}
         {}
     ShmRegion& operator=(ShmRegion&& shm_reg) noexcept{
         if(this!=&shm_reg){
@@ -126,6 +126,8 @@ public:
             if(owner_ && shm_unlink(name_.c_str())==-1){
                 //errExit("shm_unlink failed in operator=");
             }
+            if(owner_)
+                shm_unlink(name_.c_str());
             name_ = std::move(shm_reg.name_);
             addr_ = std::exchange(shm_reg.addr_, nullptr);
             size_ = std::exchange(shm_reg.size_, 0);

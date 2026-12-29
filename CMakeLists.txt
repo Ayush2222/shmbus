@@ -38,6 +38,7 @@ if(SHMBUS_BUILD_TESTS)
     add_shmbus_test(test_spmc_2b      tests/test_spmc_concurrency_a.cpp)
     add_shmbus_test(test_spmc_3      tests/test_spmc_ipc.cpp)
     add_shmbus_test(test_spmc_recovery       tests/test_spmc_recovery.cpp)
+    add_shmbus_test(test_spmc_recovery2    tests/test_spmc_recovery2.cpp)
 endif()
 
 option(SHMBUS_BUILD_BENCHMARKS "Build latency and throughput benchmarks" ON)

@@ -12,7 +12,7 @@ void f(size_t cap){
         for(size_t i = 0; i< sp.size();++i){
             x ^= std::to_integer<long long>(sp[i]);
         }  
-        std::cout << x << "\n";//just for testing i know this will cause lag in the consumer
+        //std::cout << x << "\n";//just for testing i know this will cause lag in the consumer
     };
 
 
@@ -77,10 +77,11 @@ int main(){
             ssize_t n2 = ::write(ready_pipe2[1], &ok2,1);
             ::close(ready_pipe[1]);
             ::close(ready_pipe2[1]);
-        
+            
+            std::atomic<bool> stop_reaper{false}; 
             auto rep = [&](){
                 shmbus::SpmcReaper reaper = shmbus::SpmcReaper::attach("/reap_test1", cap);
-                while(1){
+                while(!stop_reaper.load() && !(prod.reaped_count()==2)){
                     reaper.reap_once();
                     std::this_thread::sleep_for(std::chrono::milliseconds(5));
                 }
@@ -91,23 +92,28 @@ int main(){
             for(int i =0;i<96;++i){
                 buffer[i] = (char)i;
             }
-            for(int i =0;i<1;i++){
+            for(int i =0;i<10000;i++){
                 while(!prod.try_push(0x1, std::as_bytes(std::span(buffer, i%96))));    
             }
             
             std::cout <<"sending SIGKILL to consumer1\n";
             kill(pid, SIGKILL);
 
-            for(int i =0;i<2;i++){
+            for(int i =0;i<20000;i++){
                 while(!prod.try_push(0x1, std::as_bytes(std::span(buffer, i%96))));
             }
-            
+            std::cout << prod.reaped_count() << "\n"; 
             kill(pid2, SIGKILL);
-            std::cout << prod.reaped_count() << "\n";
-            waitpid(pid, nullptr, 0);
-            waitpid(pid2, nullptr, 0);
-            std::cout << prod.reaped_count() << "\n";
             t1.join();
+            std::cout << prod.reaped_count() << "\n";
+            int st1 = 0,st2=0;
+            waitpid(pid, &st1,  0);
+            waitpid(pid2, &st2,  0);
+            std::cout << prod.reaped_count() << "\n";
+            stop_reaper.store(true);
+            //t1.join();
+            std::cout << "c1 sig=" << (WIFSIGNALED(st1) ? WTERMSIG(st1) : -1)
+          << " c2 sig=" << (WIFSIGNALED(st2) ? WTERMSIG(st2) : -1) << "\n";
         }
     }
     return 0;
