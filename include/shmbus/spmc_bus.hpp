@@ -34,6 +34,7 @@ namespace shmbus {
         return true;
     }
     *///this idea fails to sequence the operations properly and makes the sigkill into various broken states and also leaks the claimed slot.
+
     class SpmcProducer {
         ShmRegion region_;
         SpmcHeader *header_;
@@ -75,7 +76,7 @@ namespace shmbus {
 
     public:
         uint64_t reaped_count() const noexcept{
-            return header_->reaped_count.load();
+            return header_->reaped_count.load(std::memory_order_acquire);
         }
 
         static SpmcProducer create(const std::string &name,
@@ -128,8 +129,7 @@ namespace shmbus {
 
 //                cached_min_read_pos_ = compute_min_read_pos(w);//call to func containing atomic
                 if(w!=last_fence_write_pos_) { // optimises the spinning on try_reserve when the capacity is small and we require only once to apply the fence not all the time
-                    std::atomic_thread_fence(
-                            std::memory_order_seq_cst);//required due to dekker problem with the store from commit
+                    std::atomic_thread_fence(std::memory_order_seq_cst);//required due to dekker problem with the store from commit
                     last_fence_write_pos_= w;
                 }
                 uint64_t min_pos = w;
@@ -217,9 +217,8 @@ namespace shmbus {
         void detach() noexcept {
             if (slot_idx_ >= 0) {
                 uint64_t expected = make_state(local_epoch_, STATE_ACTIVE);
-                if(slot_->state.compare_exchange_strong(
-                            expected, make_state(local_epoch_, STATE_DETACHING))
-                            ){
+                if(slot_->state.compare_exchange_strong(expected, make_state(local_epoch_, STATE_DETACHING), std::memory_order_release, std::memory_order_relaxed)){//release not under c++ standard memory model
+                    //needs release on sucess as if the process is killed then release sequence formed with the reaper acquire and mask.fetch_andrelease then producer mask.load(acquire) then overwrite data
                     detail::finish_teardown(header_, slot_idx_, local_epoch_);
                 }
                 
@@ -276,7 +275,7 @@ namespace shmbus {
 
 *///adding more states and therefore more failure points are there where one thread makes progress and other threads fail.
 
-            uint64_t expected_word = header->claimed_word.load();
+            uint64_t expected_word = header->claimed_word.load(std::memory_order_acquire);
             uint8_t index = 0;
             uint64_t my_epoch = 0;
             ConsumerSlot* slot =nullptr;
@@ -286,38 +285,37 @@ namespace shmbus {
                 if(index>=MAX_CONSUMERS)
                     throw BusFullError("max consumers reached");
                 slot = &(header->consumers[index]);
-                uint64_t s_before = slot->state.load();
+                uint64_t s_before = slot->state.load(std::memory_order_relaxed);//protected by acquire on claimed_word
                 if((s_before&STATE_MASK)!=STATE_IDLE){//another attach already occupied this slot
-                    expected_word = header->claimed_word.load();
+                    expected_word = header->claimed_word.load(std::memory_order_acquire);//sync with teardown
                     continue;
                 }
 
                 const uint64_t new_word = (expected_word + (1ULL<<16)) | (1u<<index);
-                if(!header->claimed_word.compare_exchange_strong(expected_word,new_word))
+                if(!header->claimed_word.compare_exchange_strong(expected_word,new_word,std::memory_order_relaxed , std::memory_order_acquire))//failure continues thus needs acquire,
+                    //sucess can be relaxed as the slot teardowns are already sw the claimed_word and if this is able to claim the slot index then other fails.
                     continue;
                 my_epoch = s_before >>2;
                 
                 //after cas locking a choice of design pattern to be less dependent on the kernel mechanics and keeping the contention handling with the program
                 
                 //lock might fail spuriously as it is a syscall
-                if(!ofd_try_lock(region.fd(), slot_lock_offset(index, my_epoch))){
-                    uint64_t exp_s = s_before;
+                // a syscall will block reodering of the later if() checks
+                if(!ofd_try_lock(region.fd(), slot_lock_offset(index, my_epoch))) [[unlinkely]]{
                     //tries to teardown in case the lock failed spuriously
                     //calls the cmpexchange to try to tear if the reaper is also doing the same compare exchange and one wins it
-                    if(slot->state.compare_exchange_strong(
-                                exp_s, make_state(my_epoch, STATE_DETACHING)))
-                        detail::finish_teardown(header, index, my_epoch);
-
+                    //the below two lines are making errors due to the broken invariant that two threads this thread and the reaper both can call teardown
+//                    if(slot->state.compare_exchange_strong(s_before, make_state(my_epoch, STATE_DETACHING)))
+//                        detail::finish_teardown(header, index, my_epoch);
                     throw std::runtime_error("not able to acquire lock on byte range");
                 }
 
-                uint64_t exp_s = s_before;
                 //before the lock acquired if the thread was preempted then the reaper reaps it and advances the state then this thread got the lock on the old state and should ideally not get the active because it is reaped thus we need a compare_exchange instead of store
                 //also solves another race in which the consumer claimed the word then the reaper checked if the thread is locked and found no, then this thread locks and the reaper now wins the CAS idle to detached then this thread should fail here and the reaper will finish teardown
-                if(!slot->state.compare_exchange_strong
-                        (exp_s, make_state(my_epoch, STATE_ACTIVE))){
+
+                if(!slot->state.compare_exchange_strong(s_before, make_state(my_epoch, STATE_ACTIVE), std::memory_order_release, std::memory_order_relaxed)){//failure will write to the claimed_word.load whcih is acquire, the sucess will cause the publishing of the state active thus release to the reap_once
                     ofd_unlock(region.fd(), slot_lock_offset(index, my_epoch));
-                    expected_word = header->claimed_word.load();
+                    expected_word = header->claimed_word.load(std::memory_order_acquire);
                     continue;
                 }
                 break;
@@ -414,6 +412,7 @@ namespace shmbus {
             return true;
         }
     };
+
     enum class PollStatus : uint8_t {
         Empty, Message, Overrun
     };
@@ -434,7 +433,7 @@ namespace shmbus {
 
         PollStatus resync_on_overrun() noexcept{
             ++overrun_count_;
-            uint64_t w = header_->write_pos.load();//atomic
+            uint64_t w = header_->write_pos.load(std::memory_order_relaxed);//atomic does not read any shared data later thus no acquire required
             local_read_pos_ = w;
             cached_write_pos_ = w;
             return PollStatus::Overrun;

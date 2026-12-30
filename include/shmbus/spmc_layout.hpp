@@ -74,10 +74,11 @@ struct alignas(CACHE_LINE_SIZE) SpmcHeader{
 namespace detail{
     inline void finish_teardown(SpmcHeader* hdr, int idx, uint64_t epoch) noexcept{
         const uint16_t bit = static_cast<uint16_t>(~(1u<<idx));
-        hdr->reliable_active_mask.fetch_and(bit);
-        hdr->consumers[idx].pid.store(0);
-        hdr->consumers[idx].state.store(make_state(epoch+1, STATE_IDLE));
-        hdr->claimed_word.fetch_and(~(1ULL << idx));
+        hdr->reliable_active_mask.fetch_and(bit, std::memory_order_release);
+        //needs to be acquire as in the try reserve does not check the min pos if the mask is 0 so it does not sync with the last poll if this does not sync
+        hdr->consumers[idx].pid.store(0,std::memory_order_relaxed);
+        hdr->consumers[idx].state.store(make_state(epoch+1, STATE_IDLE), std::memory_order_release);//release is required here as if the processs gets killed after this then the release sequence through the repear requires this to be release to sync the pid
+        hdr->claimed_word.fetch_and(~(1ULL << idx), std::memory_order_release);
     }
 }
 }
