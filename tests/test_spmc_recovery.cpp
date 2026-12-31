@@ -104,14 +104,14 @@ int main(){
             }
             std::cout << prod.reaped_count() << "\n"; 
             kill(pid2, SIGKILL);
-            t1.join();
+//            t1.join();
             std::cout << prod.reaped_count() << "\n";
             int st1 = 0,st2=0;
             waitpid(pid, &st1,  0);
             waitpid(pid2, &st2,  0);
             std::cout << prod.reaped_count() << "\n";
             stop_reaper.store(true);
-            //t1.join();
+            t1.join();
             std::cout << "c1 sig=" << (WIFSIGNALED(st1) ? WTERMSIG(st1) : -1)
           << " c2 sig=" << (WIFSIGNALED(st2) ? WTERMSIG(st2) : -1) << "\n";
         }

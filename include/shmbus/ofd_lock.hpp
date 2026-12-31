@@ -2,7 +2,8 @@
 #include "fcntl.h"
 #include <cerrno>
 #include <sys/types.h>
-
+#include <cstdint>
+#include "config.hpp"
 namespace shmbus{
     constexpr off_t PRODUCER_LOCK_OFFSET = 0;
     constexpr off_t REAPER_LOCK_OFFSET = 1;

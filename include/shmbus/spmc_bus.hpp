@@ -301,7 +301,7 @@ namespace shmbus {
                 
                 //lock might fail spuriously as it is a syscall
                 // a syscall will block reodering of the later if() checks
-                if(!ofd_try_lock(region.fd(), slot_lock_offset(index, my_epoch))) [[unlinkely]]{
+                if(!ofd_try_lock(region.fd(), slot_lock_offset(index, my_epoch))) [[unlikely]]{
                     //tries to teardown in case the lock failed spuriously
                     //calls the cmpexchange to try to tear if the reaper is also doing the same compare exchange and one wins it
                     //the below two lines are making errors due to the broken invariant that two threads this thread and the reaper both can call teardown
