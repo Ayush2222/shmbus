@@ -86,6 +86,30 @@ public:
         return ShmRegion(addr, size, name, false, fd);
     }
 
+    static ShmRegion open_readonly(const std::string& name){
+        int fd = shm_open(name.c_str(), O_RDONLY, 0666);
+        if(fd == -1){
+            errExit("shm_open failed");
+        }
+        struct stat buf{};
+        if(fstat(fd, &buf) == -1){
+            int saved_errno = errno;
+            close(fd);
+            errExit("fstat failed", saved_errno);
+        }
+       
+        void* addr = mmap(nullptr, static_cast<size_t>(buf.st_size), PROT_READ, MAP_SHARED, fd, 0);
+        if(addr == MAP_FAILED){
+            int saved_errno = errno;
+            if(close(fd) == -1){
+                //errExit("mmap failed and close fd failed");
+            }
+            errExit("mmap failed", saved_errno);
+        }
+        return ShmRegion(addr, size, name, false, fd);
+
+    }
+
     [[nodiscard]] void* data() const noexcept{
         return addr_;
     }
@@ -128,6 +152,7 @@ public:
             }
             if(owner_)
                 shm_unlink(name_.c_str());
+            if(fd_>=0) close(fd_);
             name_ = std::move(shm_reg.name_);
             addr_ = std::exchange(shm_reg.addr_, nullptr);
             size_ = std::exchange(shm_reg.size_, 0);

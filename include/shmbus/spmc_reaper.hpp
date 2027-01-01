@@ -6,7 +6,6 @@
 #include <stdexcept>
 #include <string>
 #include <array>
-#include <iostream> //temporary --can be deleted
 namespace shmbus{
     class SpmcReaper{
         ShmRegion region_;

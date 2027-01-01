@@ -232,7 +232,7 @@ namespace shmbus {
             }
         }
     public:
-        bool is_producer_alive() noexcept{
+        bool is_producer_alive() const noexcept{
             return ofd_is_locked(region_.fd(), PRODUCER_LOCK_OFFSET);
         }
 
@@ -444,7 +444,7 @@ namespace shmbus {
         }
 
         BestEffortSpmcConsumer& operator=(const BestEffortSpmcConsumer&)=delete;
-        BestEffortSpmcConsumer(BestEffortSpmcConsumer&)=delete;
+        BestEffortSpmcConsumer(const BestEffortSpmcConsumer&)=delete;
         BestEffortSpmcConsumer& operator=(BestEffortSpmcConsumer&&)=default;
         BestEffortSpmcConsumer(BestEffortSpmcConsumer&&)=default;
 
