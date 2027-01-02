@@ -45,6 +45,28 @@ if(SHMBUS_BUILD_TESTS)
     add_shmbus_test(test_spmc_recovery6 tests/test_spmc_recovery6.cpp)
 endif()
 
+option(SHMBUS_BUILD_EXAMPLES "Build multi-process pipeline examples" ON)
+
+if(SHMBUS_BUILD_EXAMPLES)
+    foreach(example_name feed_proc strategy_proc archiver_proc)
+        add_executable(${example_name} examples/${example_name}.cpp)
+        target_link_libraries(${example_name} PRIVATE shmbus::shmbus)
+    endforeach()
+endif()
+
+if(SHMBUS_BUILD_EXAMPLES AND SHMBUS_BUILD_TESTS)
+    add_executable(test_pipeline_e2e tests/test_pipeline_e2e.cpp)
+    target_link_libraries(test_pipeline_e2e PRIVATE shmbus::shmbus)
+    target_compile_definitions(test_pipeline_e2e_PRIVATE
+        FEED_PROC_BIN="$<TARGET_FILE:feed_proc>"
+        STRATEGY_PROC_BIN="$<TARGET_FILE:strategy_proc>"
+        ARCHIVER_PROC_BIN="$<TARGET_FILE:archiver_proc>"        
+    )
+    add_test(NAME test_pipeline_e2e COMMAND test_pipeline_e2e)
+    set_tests_properties(test_pipeline_e2e PROPERTIES TIMEOUT 30)
+endif()
+
+
 option(SHMBUS_BUILD_BENCHMARKS "Build latency and throughput benchmarks" ON)
 
 if(SHMBUS_BUILD_BENCHMARKS)
